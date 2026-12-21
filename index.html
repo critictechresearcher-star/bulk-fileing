@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GST Bulk Filing Check Tool v2</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- SheetJS for reading & writing Excel/CSV files client-side -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">GST</div>
+        <div>
+          <h1>GST Bulk Filing Check <span class="version-tag">v2</span></h1>
+          <p class="subtitle">Mod-36 Validation, Live GSTN Return Tracking &amp; Portal-Matched Compliance Audit</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="control-group">
+          <label for="fySelect">Financial Year</label>
+          <select id="fySelect">
+            <option value="2026-2027" selected>2026-2027</option>
+            <option value="2025-2026">2025-2026</option>
+            <option value="2024-2025">2024-2025</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="modeSelect">Data Source</label>
+          <select id="modeSelect">
+            <option value="live" selected>Live Backend Proxy (Real GST Data)</option>
+            <option value="demo">Sandbox / Demo Mode (Offline Test)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Mode Banner -->
+    <div id="modeBanner" class="mode-banner mode-live">
+      <div id="modeBannerText">
+        <strong>Live Backend Proxy Mode:</strong> Fetches real Registration Date &amp; Return Filing History via <code>server.js</code>. Make sure <code>npm start</code> is running in your terminal.
+      </div>
+      <button type="button" id="testHealthBtn" class="btn btn-outline btn-sm">Test Backend Connection</button>
+    </div>
+
+    <!-- Live Proxy Settings -->
+    <section id="proxySettings" class="card">
+      <div class="card-header">
+        <div>
+          <h2>Backend Proxy Configuration</h2>
+          <p class="muted">Keep your RapidAPI / GSP API keys strictly inside <code>.env</code> on the backend server.</p>
+        </div>
+        <span id="healthBadge" class="badge badge-neutral">Not Tested</span>
+      </div>
+      <div class="proxy-grid">
+        <div class="field">
+          <label for="proxyUrl">Proxy Endpoint URL (POST)</label>
+          <input
+            type="url"
+            id="proxyUrl"
+            value="http://localhost:4000/api/gst-check"
+            placeholder="http://localhost:4000/api/gst-check"
+          />
+        </div>
+        <div class="field">
+          <label for="proxyToken">Optional App Auth Token (Bearer)</label>
+          <input
+            type="password"
+            id="proxyToken"
+            placeholder="Leave blank unless APP_AUTH_TOKEN is set in .env"
+          />
+        </div>
+        <div class="field">
+          <label for="rpmInput">Rate Limit (Requests / Min)</label>
+          <input type="number" id="rpmInput" value="30" min="5" max="600" />
+        </div>
+      </div>
+      <p id="healthMessage" class="health-msg hidden"></p>
+    </section>
+
+    <!-- Input & Pre-Validation Section -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2>1. Upload or Paste Vendor GSTINs</h2>
+          <p class="muted">Duplicates and invalid Mod-36 checksums are blocked locally before any API credit is spent.</p>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="loadSampleBtn" class="btn btn-secondary">
+            Load Sample Test Batch
+          </button>
+          <button type="button" id="clearInputBtn" class="btn btn-ghost">Clear</button>
+        </div>
+      </div>
+
+      <div class="input-grid">
+        <!-- Drag and Drop Upload -->
+        <div id="dropZone" class="drop-zone">
+          <input type="file" id="fileInput" accept=".xlsx,.xls,.csv,.txt" hidden />
+          <div class="drop-icon">↑</div>
+          <p class="drop-title">Drop Excel (.xlsx) or CSV file here</p>
+          <p class="muted">Auto-detects any GSTIN column, or click to browse</p>
+          <button type="button" id="browseBtn" class="btn btn-outline">Choose File</button>
+          <p id="fileStatus" class="file-status"></p>
+        </div>
+
+        <!-- Paste Textarea -->
+        <div class="paste-box">
+          <label for="gstinInput">Or paste GSTINs (one per line, comma, or space separated)</label>
+          <textarea
+            id="gstinInput"
+            rows="6"
+            placeholder="33CJJPT6602B1ZF&#10;33ATFPV4551M1Z8"
+          ></textarea>
+        </div>
+      </div>
+
+      <!-- Pre-Validation Summary Bar -->
+      <div class="precheck-bar">
+        <div class="precheck-stats">
+          <div class="stat-pill">
+            <span>Total Rows</span>
+            <strong id="preTotal">0</strong>
+          </div>
+          <div class="stat-pill stat-valid">
+            <span>Valid &amp; Unique</span>
+            <strong id="preValid">0</strong>
+          </div>
+          <div class="stat-pill stat-warn">
+            <span>Duplicates Removed</span>
+            <strong id="preDupes">0</strong>
+          </div>
+          <div class="stat-pill stat-danger">
+            <span>Invalid Checksum / Format</span>
+            <strong id="preInvalid">0</strong>
+          </div>
+        </div>
+
+        <div class="run-controls">
+          <label class="checkbox-label">
+            <input type="checkbox" id="useCacheCheckbox" checked />
+            Use 24h Cache
+          </label>
+          <button type="button" id="clearCacheBtn" class="btn btn-ghost btn-sm">Clear Cache</button>
+          <button type="button" id="runBtn" class="btn btn-primary" disabled>Run Bulk Check</button>
+          <button type="button" id="pauseBtn" class="btn btn-outline hidden">Pause</button>
+          <button type="button" id="stopBtn" class="btn btn-danger-outline hidden">Stop</button>
+        </div>
+      </div>
+
+      <!-- Progress Bar -->
+      <div id="progressWrapper" class="progress-wrapper hidden">
+        <div class="progress-meta">
+          <span id="progressText">Ready</span>
+          <span id="progressPercent">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- KPI Summary Cards -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Processed</span>
+        <strong id="kpiProcessed" class="kpi-value">0</strong>
+      </div>
+      <div class="kpi-card kpi-green">
+        <span class="kpi-label">Compliant</span>
+        <strong id="kpiCompliant" class="kpi-value">0</strong>
+      </div>
+      <div class="kpi-card kpi-amber">
+        <span class="kpi-label">Overdue / Defaulter</span>
+        <strong id="kpiOverdue" class="kpi-value">0</strong>
+      </div>
+      <div class="kpi-card kpi-red">
+        <span class="kpi-label">Cancelled (ITC Risk)</span>
+        <strong id="kpiCancelled" class="kpi-value">0</strong>
+      </div>
+      <div class="kpi-card kpi-slate">
+        <span class="kpi-label">Invalid / Failed</span>
+        <strong id="kpiErrors" class="kpi-value">0</strong>
+      </div>
+      <div class="kpi-card kpi-blue">
+        <span class="kpi-label">Cache Hits Saved</span>
+        <strong id="kpiCached" class="kpi-value">0</strong>
+      </div>
+    </section>
+
+    <!-- Results Table Section -->
+    <section class="card">
+      <div class="table-toolbar">
+        <div class="filter-pills" id="filterPills">
+          <button type="button" class="pill active" data-filter="all">All</button>
+          <button type="button" class="pill" data-filter="compliant">Compliant</button>
+          <button type="button" class="pill" data-filter="overdue">Overdue</button>
+          <button type="button" class="pill" data-filter="cancelled">Cancelled</button>
+          <button type="button" class="pill" data-filter="new">New Reg</button>
+          <button type="button" class="pill" data-filter="invalid">Invalid / Failed</button>
+        </div>
+
+        <div class="toolbar-right">
+          <input type="search" id="searchInput" class="search-input" placeholder="Search GSTIN or trade name..." />
+          <button type="button" id="retryFailedBtn" class="btn btn-outline hidden">Retry Failed Rows</button>
+          <button type="button" id="exportCsvBtn" class="btn btn-outline" disabled>Export CSV</button>
+          <button type="button" id="exportXlsxBtn" class="btn btn-primary" disabled>Export Excel (.xlsx)</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>GSTIN</th>
+              <th>Trade / Legal Name</th>
+              <th>State</th>
+              <th>Reg. Date (Effective)</th>
+              <th>Reg. Status &amp; Type</th>
+              <th>Latest GSTR-1 / IFF</th>
+              <th>Latest GSTR-3B / CMP-08</th>
+              <th>Compliance</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="resultsBody">
+            <tr class="empty-row">
+              <td colspan="9">No results yet. Upload an Excel/CSV file or paste GSTINs to start.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Slide-Over Inspection Drawer -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+  <aside id="inspectDrawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-header">
+      <div>
+        <h3 id="drawerTitle">Taxpayer Details</h3>
+        <p id="drawerSubtitle" class="muted mono"></p>
+      </div>
+      <button type="button" id="closeDrawerBtn" class="btn btn-ghost">✕</button>
+    </div>
+    <div id="drawerContent" class="drawer-body"></div>
+  </aside>
+
+  <script src="script.js"></script>
+</body>
+</html>
